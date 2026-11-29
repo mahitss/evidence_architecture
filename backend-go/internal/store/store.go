@@ -52,7 +52,7 @@ func New(ctx context.Context, databaseURL string) (*Store, error) {
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 
-	audit := &AuditStore{}
+	audit := &AuditStore{pool: pool}
 	return &Store{
 		pool:         pool,
 		Cases:        &CaseStore{pool: pool, audit: audit},

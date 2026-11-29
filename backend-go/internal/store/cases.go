@@ -94,6 +94,127 @@ func (cs *CaseStore) GetBySlug(ctx context.Context, slug string) (*models.Case, 
 	return c, nil
 }
 
+// ListAll returns paginated cases across all lifecycle statuses with attached evidence counts.
+func (cs *CaseStore) ListAll(
+	ctx context.Context,
+	statusFilter string,
+	limit, offset int,
+) ([]models.AdminCaseListItem, int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var (
+		total int
+		rows  pgx.Rows
+		err   error
+	)
+
+	const selectWithCount = `
+		SELECT
+			c.id,
+			c.slug,
+			c.title,
+			c.category,
+			c.jurisdiction,
+			c.eu_origin,
+			c.gdpr_verified,
+			c.status,
+			c.official_briefing,
+			c.genuine_gaps,
+			c.published_corrections_log,
+			c.published_legal_review_id,
+			c.search_sync_pending,
+			c.published_at,
+			c.retracted_at,
+			c.retraction_reason,
+			c.created_by,
+			c.updated_by,
+			c.created_at,
+			c.updated_at,
+			COUNT(e.id)::int AS evidence_count
+		FROM cases c
+		LEFT JOIN evidence_items e ON e.case_id = c.id
+	`
+
+	if statusFilter == "" {
+		if err := cs.pool.QueryRow(ctx, `SELECT COUNT(*) FROM cases`).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("count admin cases: %w", err)
+		}
+		rows, err = cs.pool.Query(
+			ctx,
+			selectWithCount+` GROUP BY c.id ORDER BY c.updated_at DESC LIMIT $1 OFFSET $2`,
+			limit,
+			offset,
+		)
+	} else {
+		if err := cs.pool.QueryRow(
+			ctx,
+			`SELECT COUNT(*) FROM cases WHERE status = $1`,
+			statusFilter,
+		).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("count filtered admin cases: %w", err)
+		}
+		rows, err = cs.pool.Query(
+			ctx,
+			selectWithCount+` WHERE c.status = $1 GROUP BY c.id ORDER BY c.updated_at DESC LIMIT $2 OFFSET $3`,
+			statusFilter,
+			limit,
+			offset,
+		)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("list admin cases: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]models.AdminCaseListItem, 0, limit)
+	for rows.Next() {
+		var c models.Case
+		var evCount int
+		if err := rows.Scan(
+			&c.ID,
+			&c.Slug,
+			&c.Title,
+			&c.Category,
+			&c.Jurisdiction,
+			&c.EUOrigin,
+			&c.GDPRVerified,
+			&c.Status,
+			&c.OfficialBriefing,
+			&c.GenuineGaps,
+			&c.PublishedCorrectionsLog,
+			&c.PublishedLegalReviewID,
+			&c.SearchSyncPending,
+			&c.PublishedAt,
+			&c.RetractedAt,
+			&c.RetractionReason,
+			&c.CreatedBy,
+			&c.UpdatedBy,
+			&c.CreatedAt,
+			&c.UpdatedAt,
+			&evCount,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scan admin case row: %w", err)
+		}
+		caseCopy := c
+		items = append(items, models.AdminCaseListItem{
+			Case:          &caseCopy,
+			EvidenceCount: evCount,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate admin cases: %w", err)
+	}
+	return items, total, nil
+}
+
 // Create inserts a new case and appends a 'case.created' audit_log row in the same transaction.
 func (cs *CaseStore) Create(ctx context.Context, in CreateCaseInput) (*models.Case, error) {
 	tx, err := cs.pool.Begin(ctx)

@@ -58,3 +58,8 @@ func ClaimsFromContext(ctx context.Context) (auth.Claims, bool) {
 	c, ok := ctx.Value(claimsCtxKey{}).(auth.Claims)
 	return c, ok
 }
+
+// WithClaims returns a child context carrying verified admin JWT claims.
+func WithClaims(ctx context.Context, claims auth.Claims) context.Context {
+	return context.WithValue(ctx, claimsCtxKey{}, claims)
+}

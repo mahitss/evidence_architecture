@@ -30,3 +30,10 @@ type Case struct {
 	CreatedAt               time.Time       `json:"created_at"`
 	UpdatedAt               time.Time       `json:"updated_at"`
 }
+
+// AdminCaseListItem extends Case with attached evidence count for GET /api/v1/admin/cases.
+type AdminCaseListItem struct {
+	*Case
+	EvidenceCount int `json:"evidence_count"`
+}
+

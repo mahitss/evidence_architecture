@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mahitss/evidence_architecture/backend-go/internal/models"
 	"github.com/mahitss/evidence_architecture/backend-go/internal/server/middleware"
 )
 
@@ -23,8 +25,10 @@ type AuditEntry struct {
 	RequestID     string
 }
 
-// AuditStore appends records to the PostgreSQL audit_log table inside caller transactions.
-type AuditStore struct{}
+// AuditStore appends records to and queries the PostgreSQL audit_log table.
+type AuditStore struct {
+	pool *pgxpool.Pool
+}
 
 // Append inserts an immutable audit_log row inside the caller's active transaction.
 // Request ID is automatically extracted from ctx when not explicitly provided on entry.
@@ -89,4 +93,58 @@ func (a *AuditStore) Append(ctx context.Context, tx pgx.Tx, entry AuditEntry) er
 	}
 
 	return nil
+}
+
+// ListRecent returns the most recent audit_log entries in reverse chronological order.
+func (a *AuditStore) ListRecent(ctx context.Context, limit int) ([]models.AuditLogItem, error) {
+	if a == nil || a.pool == nil {
+		return nil, fmt.Errorf("audit store pool not initialized")
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	const query = `
+		SELECT
+			id,
+			actor_admin_id,
+			actor_role,
+			action,
+			entity_type,
+			entity_id,
+			created_at
+		FROM audit_log
+		ORDER BY created_at DESC
+		LIMIT $1
+	`
+
+	rows, err := a.pool.Query(ctx, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent audit_log: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]models.AuditLogItem, 0, limit)
+	for rows.Next() {
+		var item models.AuditLogItem
+		if err := rows.Scan(
+			&item.ID,
+			&item.ActorID,
+			&item.ActorRole,
+			&item.Action,
+			&item.EntityType,
+			&item.EntityID,
+			&item.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan audit_log row: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate audit_log rows: %w", err)
+	}
+	return items, nil
 }

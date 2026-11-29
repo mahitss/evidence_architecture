@@ -121,3 +121,63 @@ func (h *AdminCasesHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 		EvidenceItems:        evidenceList,
 	})
 }
+
+type adminCaseLister interface {
+	ListAll(ctx context.Context, statusFilter string, limit, offset int) ([]models.AdminCaseListItem, int, error)
+}
+
+type adminCaseListResponse struct {
+	Items  []models.AdminCaseListItem `json:"items"`
+	Total  int                        `json:"total"`
+	Limit  int                        `json:"limit"`
+	Offset int                        `json:"offset"`
+}
+
+var validAdminCaseStatuses = map[string]struct{}{
+	"":          {},
+	"ALL":       {},
+	"DRAFT":     {},
+	"IN_REVIEW": {},
+	"APPROVED":  {},
+	"PUBLISHED": {},
+	"RETRACTED": {},
+}
+
+// List handles GET /api/v1/admin/cases, returning paginated cases across all statuses.
+func (h *AdminCasesHandler) List(w http.ResponseWriter, r *http.Request) {
+	if _, ok := adminActorIDFromRequest(w, r); !ok {
+		return
+	}
+
+	lister, ok := h.cases.(adminCaseLister)
+	if !ok {
+		middleware.WriteError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "case listing unavailable")
+		return
+	}
+
+	statusFilter := r.URL.Query().Get("status")
+	if statusFilter == "ALL" {
+		statusFilter = ""
+	}
+	if _, valid := validAdminCaseStatuses[statusFilter]; !valid {
+		middleware.WriteError(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid status filter")
+		return
+	}
+
+	limit, offset := parsePagination(r, 50, 100)
+	items, total, err := lister.ListAll(r.Context(), statusFilter, limit, offset)
+	if err != nil {
+		middleware.WriteError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "database unavailable")
+		return
+	}
+	if items == nil {
+		items = make([]models.AdminCaseListItem, 0)
+	}
+
+	writeJSON(w, http.StatusOK, adminCaseListResponse{
+		Items:  items,
+		Total:  total,
+		Limit:  limit,
+		Offset: offset,
+	})
+}

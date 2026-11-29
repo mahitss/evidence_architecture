@@ -548,3 +548,46 @@ npm run preview
 # Serves production bundle + manifest.webmanifest + sw.js on http://127.0.0.1:4173
 ```
 
+---
+
+## 14. Running the Admin Console (`admin-web/`)
+
+The internal desktop authoring and legal-review console (`ADR-006`) lives in `admin-web/` and authenticates via Bearer JWT against the Go Admin API (`http://127.0.0.1:8080`). Admin routes are **not** geoblocked and are **not** packaged as a PWA.
+
+### Environment Variables (`admin-web/.env.example`)
+
+| Variable | Required | Default | Notes |
+|---|---|---|---|
+| `VITE_API_URL` | No | `http://127.0.0.1:8080` | Base URL for `backend-go` Admin API (no trailing slash) |
+| `VITE_READER_URL` | No | `http://127.0.0.1:5173` | Base URL for `"Open in reader"` links on published cases |
+
+### Start Locally (Development)
+
+Ensure `backend-go` is running on `http://127.0.0.1:8080` (§8), then run:
+
+```bash
+cd admin-web
+cp .env.example .env.local
+npm install
+npm run dev
+# Serves on http://127.0.0.1:5174
+```
+
+### Run Unit, Workflow (MSW), and Accessibility (`axe-core`) Tests
+
+```bash
+cd admin-web
+npm run typecheck
+npm test
+```
+
+### Production Build & Preview
+
+```bash
+cd admin-web
+npm run build
+npm run preview
+# Serves production bundle on http://127.0.0.1:4174
+```
+
+

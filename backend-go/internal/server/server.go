@@ -136,6 +136,8 @@ func NewWithAllDeps(
 	adminCaseWriteHandler := handlers.NewAdminCaseWriteHandler(st.Cases).WithIndexer(searchIndexer)
 	adminEvidenceWriteHandler := handlers.NewAdminEvidenceWriteHandler(st.Evidence, objStorage, publisher, logger).WithIndexer(searchIndexer)
 	adminPublishHandler := handlers.NewAdminPublishHandler(st.LegalReviews, st.Cases).WithIndexer(searchIndexer)
+	adminCorrectionsHandler := handlers.NewAdminCorrectionsHandler(st.Corrections)
+	adminAuditHandler := handlers.NewAdminAuditHandler(st.Audit)
 	readerHandler := handlers.NewReaderHandler(st.Cases, st.Evidence, st.Corrections, objStorage, searchIndexer)
 
 	r := chi.NewRouter()
@@ -204,9 +206,12 @@ func NewWithAllDeps(
 				protected.Use(middleware.RequireAdminJWT(jwtManager))
 
 				// Read-only admin routes (no Idempotency-Key required)
+				protected.Get("/cases", adminCasesHandler.List)
 				protected.Get("/cases/{id}", adminCasesHandler.GetByID)
+				protected.Get("/corrections", adminCorrectionsHandler.List)
+				protected.Get("/audit", adminAuditHandler.ListRecent)
 
-				// Mutating admin write routes (Idempotency-Key middleware enforced on all 7 endpoints)
+				// Mutating admin write routes (Idempotency-Key middleware enforced on all write endpoints)
 				protected.Group(func(idempotent chi.Router) {
 					idempotent.Use(middleware.Idempotency(idemStore))
 
@@ -222,6 +227,9 @@ func NewWithAllDeps(
 					// Legal review & publish gate
 					idempotent.Post("/cases/{id}/legal-review", adminPublishHandler.RecordLegalReview)
 					idempotent.Post("/cases/{id}/publish", adminPublishHandler.Publish)
+
+					// Corrections triage
+					idempotent.Put("/corrections/{id}", adminCorrectionsHandler.Update)
 				})
 			})
 		})

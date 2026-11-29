@@ -1,0 +1,633 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ===========================================================================
+  # JOB 1 — go-test
+  # ===========================================================================
+  go-test:
+    name: go-test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: truecrime_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d truecrime_dev"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      meilisearch:
+        image: getmeili/meilisearch:v1.12.8
+        env:
+          MEILI_NO_ANALYTICS: "true"
+          MEILI_ENV: development
+        ports:
+          - 7700:7700
+        options: >-
+          --health-cmd="curl -sf http://localhost:7700/health || exit 1"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/truecrime_dev?sslmode=disable
+      REDIS_URL: redis://127.0.0.1:6379/0
+      MEILI_URL: http://127.0.0.1:7700
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.27.4
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Cache Go build and module caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-1.27.4-${{ hashFiles('backend-go/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-1.27.4-
+
+      - name: Set up Rust 1.100.0 (for Go->Rust integration test in test/integration/reader_test.go)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            processor-rust/target
+          key: ${{ runner.os }}-cargo-go-it-${{ hashFiles('processor-rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-go-it-
+
+      - name: Verify Go toolchain version and PATH
+        run: |
+          which go
+          go version
+
+      - name: Install pinned staticcheck@v0.8.2 (FU1-CI)
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/staticcheck" -version
+
+      - name: Check gofmt formatting
+        working-directory: backend-go
+        run: |
+          UNFORMATTED="$(gofmt -l .)"
+          if [ -n "$UNFORMATTED" ]; then
+            echo "ERROR: Unformatted Go files:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Run go vet
+        working-directory: backend-go
+        run: go vet ./...
+
+      - name: Run staticcheck
+        working-directory: backend-go
+        run: staticcheck ./...
+
+      - name: Apply PostgreSQL migrations
+        run: bash scripts/migrate.sh up
+
+      - name: Run Go unit and package tests with race detector
+        working-directory: backend-go
+        run: go test ./... -race -count=1 -coverprofile=coverage.out
+
+      - name: Run Go integration tests explicitly
+        working-directory: backend-go
+        run: go test ./test/integration/... -race -count=1 -coverprofile=integration-coverage.out
+
+      - name: Verify API binary builds
+        working-directory: backend-go
+        run: go build -o /tmp/evidence-api ./cmd/api && rm -f /tmp/evidence-api
+
+      - name: Upload Go coverage artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-coverage
+          path: |
+            backend-go/coverage.out
+            backend-go/integration-coverage.out
+          if-no-files-found: error
+
+  # ===========================================================================
+  # JOB 2 — rust-test
+  # ===========================================================================
+  rust-test:
+    name: rust-test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: truecrime_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d truecrime_dev"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/truecrime_dev?sslmode=disable
+      REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust 1.100.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            processor-rust/target
+          key: ${{ runner.os }}-cargo-1.100.0-${{ hashFiles('processor-rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-1.100.0-
+
+      - name: Set up Go 1.27.4 for golang-migrate CLI
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+
+      - name: Install tesseract-ocr and poppler-utils (ADR-017)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr poppler-utils
+          tesseract --version
+          pdftoppm -v
+
+      - name: Apply PostgreSQL migrations
+        run: bash scripts/migrate.sh up
+
+      - name: Check Rust formatting
+        working-directory: processor-rust
+        run: cargo fmt --check
+
+      - name: Run Clippy with -D warnings
+        working-directory: processor-rust
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run all Rust unit and integration tests
+        working-directory: processor-rust
+        run: cargo test --all -- --nocapture
+
+      - name: Run PDF extraction quality benchmark (ADR-018)
+        working-directory: processor-rust
+        run: cargo test --test pdf_quality -- --nocapture
+
+      - name: Verify live Tesseract OCR test path (closes UNVERIFIED-IN-SANDBOX #2)
+        working-directory: processor-rust
+        run: |
+          echo "==> Verifying live tesseract OCR detection and execution"
+          cargo test ocr -- --nocapture
+
+      - name: Build release binary
+        working-directory: processor-rust
+        run: cargo build --release
+
+      - name: Upload processor release binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: processor-rust-binary
+          path: processor-rust/target/release/processor
+          if-no-files-found: error
+
+  # ===========================================================================
+  # JOB 3 — web-test
+  # ===========================================================================
+  web-test:
+    name: web-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install, typecheck, test, and build mobile-web
+        working-directory: mobile-web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run test
+          npm run build
+
+      - name: Install, typecheck, test, and build admin-web
+        working-directory: admin-web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run test
+          npm run build
+
+      - name: Check gzipped bundle size budgets (mobile-web <= 500 KB, admin-web <= 800 KB)
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const zlib = require("node:zlib");
+
+            function measureApp(name, distDir, maxMainBytes) {
+              const assetsDir = path.join(distDir, "assets");
+              const files = fs.readdirSync(assetsDir).filter((f) => f.endsWith(".js") || f.endsWith(".css"));
+              let totalGz = 0;
+              let mainChunkGz = 0;
+              let mainChunkName = "";
+              for (const f of files) {
+                const raw = fs.readFileSync(path.join(assetsDir, f));
+                const gz = zlib.gzipSync(raw).length;
+                totalGz += gz;
+                console.log(`${name} asset ${f}: ${(gz / 1024).toFixed(2)} KB gzipped`);
+                if (f.startsWith("index-") && f.endsWith(".js") && gz > mainChunkGz) {
+                  mainChunkGz = gz;
+                  mainChunkName = f;
+                }
+              }
+              console.log(`${name} main chunk (${mainChunkName}): ${(mainChunkGz / 1024).toFixed(2)} KB gzipped (limit: ${(maxMainBytes / 1024).toFixed(0)} KB)`);
+              console.log(`${name} total assets: ${(totalGz / 1024).toFixed(2)} KB gzipped`);
+              if (mainChunkGz > maxMainBytes) {
+                console.error(`FAIL: ${name} main chunk ${(mainChunkGz / 1024).toFixed(2)} KB exceeds ${(maxMainBytes / 1024).toFixed(0)} KB gzipped budget`);
+                process.exit(1);
+              }
+            }
+
+            measureApp("mobile-web", "mobile-web/dist", 500 * 1024);
+            measureApp("admin-web", "admin-web/dist", 800 * 1024);
+          '
+
+      - name: Upload mobile-web build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-web-dist
+          path: mobile-web/dist/
+          if-no-files-found: error
+
+      - name: Upload admin-web build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: admin-web-dist
+          path: admin-web/dist/
+          if-no-files-found: error
+
+  # ===========================================================================
+  # JOB 4 — openapi-lint
+  # ===========================================================================
+  openapi-lint:
+    name: openapi-lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Lint OpenAPI 3.1 contract with Redocly
+        run: npx --yes @redocly/cli lint docs/09-api/openapi.yaml
+
+  # ===========================================================================
+  # JOB 5 — e2e-real-backend
+  # ===========================================================================
+  e2e-real-backend:
+    name: e2e-real-backend
+    runs-on: ubuntu-latest
+    needs: [go-test, rust-test, web-test]
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: truecrime_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d truecrime_dev"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      meilisearch:
+        image: getmeili/meilisearch:v1.12.8
+        env:
+          MEILI_NO_ANALYTICS: "true"
+          MEILI_ENV: development
+        ports:
+          - 7700:7700
+        options: >-
+          --health-cmd="curl -sf http://localhost:7700/health || exit 1"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/truecrime_dev?sslmode=disable
+      REDIS_URL: redis://127.0.0.1:6379/0
+      MEILI_URL: http://127.0.0.1:7700
+      LISTEN_ADDR: 127.0.0.1:8080
+      JWT_SECRET: test-secret-32-chars-minimum-abc
+      LOGIN_RATE_LIMIT_PER_MIN: "30"
+      E2E_ADMIN_EMAIL: admin-test@truecrime.local
+      E2E_ADMIN_PASSWORD: E2EAdminPass2026!
+      E2E_API_URL: http://127.0.0.1:8080
+      E2E_READER_URL: http://127.0.0.1:4173
+      E2E_ADMIN_URL: http://127.0.0.1:4174
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.27.4
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Rust 1.100.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            processor-rust/target
+          key: ${{ runner.os }}-cargo-1.100.0-${{ hashFiles('processor-rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-1.100.0-
+
+      - name: Install tesseract-ocr, poppler-utils, postgresql-client, and argon2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr poppler-utils postgresql-client argon2
+
+      - name: Build Go API binary
+        run: |
+          mkdir -p bin
+          cd backend-go && go build -o ../bin/api ./cmd/api
+
+      - name: Build Rust processor release binary
+        working-directory: processor-rust
+        run: cargo build --release
+
+      - name: Apply PostgreSQL migrations
+        run: bash scripts/migrate.sh up
+
+      - name: Provision Argon2id password for seed admin in ephemeral CI database
+        run: |
+          RAW_HASH="$(printf '%s' "$E2E_ADMIN_PASSWORD" | argon2 "e2ecisalt123456" -id -t 3 -m 16 -p 2 -l 32 -e | tr -d '=')"
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -v hash="$RAW_HASH" \
+            -c "UPDATE admin_users SET password_hash = :'hash' WHERE email = 'admin-test@truecrime.local';"
+
+      - name: Build mobile-web and admin-web for same-origin E2E preview
+        run: |
+          cd mobile-web
+          npm ci
+          VITE_API_URL=http://127.0.0.1:4173 npm run build
+          cd ../admin-web
+          npm ci
+          VITE_API_URL=http://127.0.0.1:4174 VITE_READER_URL=http://127.0.0.1:4173 npm run build
+
+      - name: Install Playwright Chromium in e2e/
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Start backend, processor, preview servers, and run Playwright E2E suite
+        run: |
+          set -euo pipefail
+          STORAGE_DIR="${GITHUB_WORKSPACE}/tmp-evidence-storage"
+          mkdir -p "$STORAGE_DIR"
+
+          LOCAL_STORAGE_ROOT="$STORAGE_DIR" ./bin/api > api.log 2>&1 &
+          API_PID=$!
+
+          STORAGE_ROOT="$STORAGE_DIR" HEALTH_ADDR="127.0.0.1:9091" ./processor-rust/target/release/processor > processor.log 2>&1 &
+          PROC_PID=$!
+
+          (cd mobile-web && npx vite preview --host 127.0.0.1 --port 4183 --strictPort) > mobile-preview.log 2>&1 &
+          MOBILE_PID=$!
+
+          (cd admin-web && npx vite preview --host 127.0.0.1 --port 4184 --strictPort) > admin-preview.log 2>&1 &
+          ADMIN_PID=$!
+
+          node e2e/proxy.mjs > proxy.log 2>&1 &
+          PROXY_PID=$!
+
+          cleanup() {
+            kill "$PROXY_PID" "$ADMIN_PID" "$MOBILE_PID" "$PROC_PID" "$API_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          echo "==> Waiting for Go API /health..."
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/health
+          echo ""
+
+          echo "==> Waiting for Rust processor /health..."
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:9091/health
+          echo ""
+
+          echo "==> Waiting for mobile-web and admin-web proxies..."
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:4173/ >/dev/null
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:4174/login >/dev/null
+
+          echo "==> Publishing seed case test-case-001 via real admin API for reader specs..."
+          TOKEN="$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/api/v1/admin/login \
+            -H 'Content-Type: application/json' \
+            -d "{\"email\":\"${E2E_ADMIN_EMAIL}\",\"password\":\"${E2E_ADMIN_PASSWORD}\"}" \
+            | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); console.log(d.token);')"
+
+          curl --fail --silent --show-error -X POST \
+            http://127.0.0.1:8080/api/v1/admin/cases/10000000-0000-0000-0000-000000000001/publish \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Idempotency-Key: e2e-seed-publish-test-case-001" \
+            -H 'Content-Type: application/json' \
+            -d '{}' >/dev/null
+
+          echo "==> Running Playwright E2E suite against real backend..."
+          cd e2e
+          npx playwright test
+
+      - name: Upload Playwright screenshots, traces, and service logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure-artifacts
+          path: |
+            e2e/test-results/
+            e2e/playwright-report/
+            api.log
+            processor.log
+            mobile-preview.log
+            admin-preview.log
+            proxy.log
+          if-no-files-found: ignore
+
+  # ===========================================================================
+  # JOB 6 — lighthouse
+  # ===========================================================================
+  lighthouse:
+    name: lighthouse
+    runs-on: ubuntu-latest
+    needs: [web-test]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build mobile-web for Lighthouse audit
+        working-directory: mobile-web
+        run: |
+          npm ci
+          VITE_API_URL=http://localhost:4173 npm run build
+
+      - name: Run Lighthouse CI against mobile-web preview
+        run: |
+          set -euo pipefail
+          (cd mobile-web && npx vite preview --host 127.0.0.1 --port 4183 --strictPort) > lh-preview.log 2>&1 &
+          PREVIEW_PID=$!
+
+          node e2e/lighthouse-proxy.mjs > lh-proxy.log 2>&1 &
+          PROXY_PID=$!
+
+          cleanup() {
+            kill "$PROXY_PID" "$PREVIEW_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://localhost:4173/ >/dev/null
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://localhost:4173/api/v1/cases/test-case-001 >/dev/null
+
+          # Pin @lhci/cli@0.13.1 (Lighthouse v11) so the PWA category (>= 90) is actively evaluated alongside perf/a11y/bp/seo.
+          npx --yes @lhci/cli@0.13.1 autorun --config=e2e/lighthouserc.json
+
+      - name: Upload Lighthouse HTML report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lighthouse-report
+          path: .lighthouseci/
+          if-no-files-found: ignore
+
+  # ===========================================================================
+  # JOB 7 — unverified-tracker
+  # ===========================================================================
+  unverified-tracker:
+    name: unverified-tracker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit UNVERIFIED items in CI_VERIFICATION_CHECKLIST.md
+        run: |
+          set -euo pipefail
+          CHECKLIST="docs/22-progress/CI_VERIFICATION_CHECKLIST.md"
+          UNVERIFIED_COUNT="$(grep -c "UNVERIFIED" "$CHECKLIST" || true)"
+          echo "Raw UNVERIFIED mentions in ${CHECKLIST}: ${UNVERIFIED_COUNT}"
+
+          REMAINING="$(awk -F'|' '
+            /^\|[[:space:]]*[0-9]+[[:space:]]*\|/ {
+              item=$3; status=$7;
+              gsub(/^[[:space:]]+|[[:space:]]+$/, "", item);
+              gsub(/^[[:space:]]+|[[:space:]]+$/, "", status);
+              if (status !~ /^VERIFIED/) {
+                printf "  - [%s] %s\n", status, item;
+              }
+            }
+          ' "$CHECKLIST")"
+
+          if [ "$UNVERIFIED_COUNT" -gt 0 ] && [ -n "$REMAINING" ]; then
+            echo "ERROR: Checklist still contains non-VERIFIED items:"
+            echo "$REMAINING"
+            exit 1
+          fi
+
+          echo "OK: All items in ${CHECKLIST} have VERIFIED status."

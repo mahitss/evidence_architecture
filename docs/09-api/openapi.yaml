@@ -276,6 +276,53 @@ paths:
           $ref: '#/components/responses/ServiceUnavailableError'
 
   /api/v1/admin/cases:
+    get:
+      tags: [Admin]
+      operationId: adminListCases
+      summary: List all cases across every lifecycle status
+      description: |
+        Returns paginated cases across `DRAFT`, `IN_REVIEW`, `APPROVED`, `PUBLISHED`, and `RETRACTED` statuses with attached evidence counts.
+        **Auth:** Bearer JWT (`ADMIN` role).
+        **Rate Limit:** 60 requests/minute per admin token.
+      x-rate-limit: 60 req/min per admin
+      security:
+        - AdminBearerJWT: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Optional case status filter.
+          schema:
+            type: string
+            enum: [ALL, DRAFT, IN_REVIEW, APPROVED, PUBLISHED, RETRACTED]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Paginated admin case list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminCaseListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
     post:
       tags: [Admin]
       operationId: adminCreateCase
@@ -626,6 +673,135 @@ paths:
           $ref: '#/components/responses/ConflictError'
         '422':
           $ref: '#/components/responses/UnprocessableError'
+
+  /api/v1/admin/corrections:
+    get:
+      tags: [Admin]
+      operationId: adminListCorrections
+      summary: List reader correction requests for editorial triage
+      description: |
+        Returns paginated reader correction reports joined with optional case slug/title.
+        Supports filtering by status (`ALL`, `OPEN`, `UNDER_REVIEW`, `RESOLVED`, `DISMISSED`).
+        **Auth:** Bearer JWT (`ADMIN` role).
+        **Rate Limit:** 60 requests/minute per admin token.
+      x-rate-limit: 60 req/min per admin
+      security:
+        - AdminBearerJWT: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Optional correction status filter.
+          schema:
+            type: string
+            enum: [ALL, OPEN, UNDER_REVIEW, RESOLVED, RESOLVED_UPDATED, RESOLVED_NO_CHANGE, DISMISSED, SPAM_DISMISSED]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Paginated list of reader correction requests.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminCorrectionListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+
+  /api/v1/admin/corrections/{id}:
+    put:
+      tags: [Admin]
+      operationId: adminUpdateCorrection
+      summary: Resolve or dismiss a reader correction request
+      description: |
+        Updates a correction request status (`RESOLVED` maps to `RESOLVED_UPDATED`, `DISMISSED` maps to `SPAM_DISMISSED`), records resolution notes and admin actor, and appends an immutable `audit_log` entry atomically.
+        **Auth:** Bearer JWT (`ADMIN` role).
+        **Rate Limit:** 30 requests/minute per admin token.
+        **Idempotency:** Requires `Idempotency-Key` header (`^[A-Za-z0-9_-]{16,64}$`, 24h Redis cache).
+      x-rate-limit: 30 req/min per admin
+      security:
+        - AdminBearerJWT: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Correction request UUID.
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminCorrectionUpdateRequest'
+      responses:
+        '200':
+          description: Updated correction request record.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminCorrectionItem'
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+
+  /api/v1/admin/audit:
+    get:
+      tags: [Admin]
+      operationId: adminListRecentAudit
+      summary: List recent immutable audit log entries
+      description: |
+        Returns the latest append-only `audit_log` entries in reverse chronological order for the admin dashboard activity feed.
+        **Auth:** Bearer JWT (`ADMIN` role).
+        **Rate Limit:** 60 requests/minute per admin token.
+      x-rate-limit: 60 req/min per admin
+      security:
+        - AdminBearerJWT: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 5
+      responses:
+        '200':
+          description: Recent audit log entries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminAuditListResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
 
 components:
   securitySchemes:
@@ -1427,3 +1603,138 @@ components:
           type: string
           minLength: 5
           maxLength: 2000
+
+    AdminCaseListItem:
+      allOf:
+        - $ref: '#/components/schemas/AdminCaseResponse'
+        - type: object
+          required: [evidence_count]
+          properties:
+            evidence_count:
+              type: integer
+              minimum: 0
+
+    AdminCaseListResponse:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminCaseListItem'
+        total:
+          type: integer
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+        offset:
+          type: integer
+          minimum: 0
+
+    AdminCorrectionItem:
+      type: object
+      required: [id, ticket_id, request_type, description, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        ticket_id:
+          type: string
+        case_id:
+          type: [string, 'null']
+          format: uuid
+        case_slug:
+          type: string
+        case_title:
+          type: string
+        evidence_id:
+          type: [string, 'null']
+          format: uuid
+        request_type:
+          type: string
+        requester_contact_email:
+          type: [string, 'null']
+        description:
+          type: string
+        supporting_citation:
+          type: [string, 'null']
+        status:
+          type: string
+          enum: [OPEN, UNDER_REVIEW, RESOLVED_UPDATED, RESOLVED_NO_CHANGE, SPAM_DISMISSED]
+        resolution_note:
+          type: [string, 'null']
+        triaged_by:
+          type: [string, 'null']
+          format: uuid
+        triaged_at:
+          type: [string, 'null']
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    AdminCorrectionListResponse:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminCorrectionItem'
+        total:
+          type: integer
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+        offset:
+          type: integer
+          minimum: 0
+
+    AdminCorrectionUpdateRequest:
+      type: object
+      required: [status, notes]
+      properties:
+        status:
+          type: string
+          enum: [RESOLVED, DISMISSED, RESOLVED_UPDATED, RESOLVED_NO_CHANGE, SPAM_DISMISSED, UNDER_REVIEW]
+        notes:
+          type: string
+          minLength: 1
+          maxLength: 4000
+
+    AdminAuditLogItem:
+      type: object
+      required: [id, actor_role, action, entity_type, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        actor_id:
+          type: [string, 'null']
+          format: uuid
+        actor_role:
+          type: string
+        action:
+          type: string
+        entity_type:
+          type: string
+        entity_id:
+          type: [string, 'null']
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+
+    AdminAuditListResponse:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminAuditLogItem'
+        total:
+          type: integer
+          minimum: 0
