@@ -1,0 +1,52 @@
+# =============================================================================
+# Systemd Service Unit — backend-go API (api.service)
+# Install path: /etc/systemd/system/api.service
+#
+# Enable & start:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now api.service
+#
+# Refs: ADR-010, ADR-020, docs/24-setup/DEPLOYMENT_RUNBOOK.md
+# =============================================================================
+
+[Unit]
+Description=Case Files Go HTTP API (backend-go)
+Documentation=file:///opt/casefiles/src/docs/24-setup/DEPLOYMENT_RUNBOOK.md
+After=network-online.target postgresql.service redis-server.service meilisearch.service
+Wants=network-online.target postgresql.service redis-server.service meilisearch.service
+
+[Service]
+Type=simple
+User=casefiles
+Group=casefiles
+WorkingDirectory=/opt/casefiles
+EnvironmentFile=/etc/casefiles/api.env
+ExecStart=/opt/casefiles/bin/api
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
+
+# Resource Limits
+LimitNOFILE=65536
+MemoryMax=512M
+
+# Systemd Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+ReadWritePaths=/var/lib/casefiles/evidence
+
+# Structured logging to systemd journal
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=casefiles-api
+
+[Install]
+WantedBy=multi-user.target

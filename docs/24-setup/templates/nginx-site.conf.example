@@ -1,0 +1,253 @@
+# =============================================================================
+# Production Nginx Site Template — Case Files (Single VPS Behind Cloudflare)
+# Install path: /etc/nginx/sites-available/casefiles.conf
+# Prerequisite: /etc/nginx/conf.d/00-cloudflare-trust.conf installed first
+#
+# Replace every occurrence of:
+#   - CHANGE_ME_DOMAIN       -> your real domain (e.g. casefiles-archive.org)
+#   - CHANGE_ME_FOUNDER_IP   -> your optional static/VPN IP for admin allowlist
+#
+# Refs: ADR-008, ADR-020, ADR-021, docs/10-security/SECURITY_ARCHITECTURE.md
+# =============================================================================
+
+upstream casefiles_api {
+    server 127.0.0.1:8080;
+    keepalive 16;
+}
+
+# -----------------------------------------------------------------------------
+# 0. Catch-all Default Server: Drop Direct-IP / Unknown Host Requests (ADR-021)
+# -----------------------------------------------------------------------------
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    listen 443 ssl http2 default_server;
+    listen [::]:443 ssl http2 default_server;
+    server_name _;
+
+    ssl_certificate     /etc/ssl/cloudflare/origin.pem;
+    ssl_certificate_key /etc/ssl/cloudflare/origin.key;
+    return 444;
+}
+
+# -----------------------------------------------------------------------------
+# 1. HTTP (Port 80) -> HTTPS Redirect (Cloudflare IPs Only)
+# -----------------------------------------------------------------------------
+server {
+    listen 80;
+    listen [::]:80;
+    server_name CHANGE_ME_DOMAIN www.CHANGE_ME_DOMAIN api.CHANGE_ME_DOMAIN admin.CHANGE_ME_DOMAIN;
+
+    if ($is_cloudflare_ip = 0) {
+        return 444;
+    }
+
+    return 301 https://$host$request_uri;
+}
+
+# -----------------------------------------------------------------------------
+# 2. Public Reader PWA: https://CHANGE_ME_DOMAIN (mobile-web)
+# -----------------------------------------------------------------------------
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name CHANGE_ME_DOMAIN www.CHANGE_ME_DOMAIN;
+
+    # Reject any TCP peer outside Cloudflare edge IP ranges (ADR-021)
+    if ($is_cloudflare_ip = 0) {
+        return 444;
+    }
+
+    # Cloudflare Origin CA + Authenticated Origin Pulls (mTLS)
+    ssl_certificate        /etc/ssl/cloudflare/origin.pem;
+    ssl_certificate_key    /etc/ssl/cloudflare/origin.key;
+    ssl_client_certificate /etc/ssl/cloudflare/authenticated_origin_pull_ca.pem;
+    ssl_verify_client      on;
+    ssl_protocols          TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+
+    server_tokens off;
+    root /opt/casefiles/web/mobile-web;
+    index index.html;
+
+    # Security headers
+    add_header Strict-Transport-Security "max-age=86400; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://api.CHANGE_ME_DOMAIN; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self';" always;
+
+    # ADR-008: Block EU/EEA/UK (and absent CF-IPCountry) even for static PWA files
+    if ($is_eu_eea_uk_blocked = 1) {
+        return 451;
+    }
+
+    error_page 451 @geoblocked_451;
+    location @geoblocked_451 {
+        internal;
+        add_header Cache-Control "no-store" always;
+        add_header Content-Type "text/html; charset=utf-8" always;
+        return 451 '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>451 Unavailable For Legal Reasons</title></head><body><h1>Not Available in Your Region</h1><p>This service is not available in the European Union, European Economic Area, or United Kingdom.</p></body></html>';
+    }
+
+    # Immutable Vite hashed assets
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    # Service worker and manifest must revalidate quickly
+    location ~* ^/(sw\.js|registerSW\.js|manifest\.webmanifest|workbox-.*\.js)$ {
+        expires -1;
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        try_files $uri =404;
+    }
+
+    # Optional same-origin API reverse proxy (reader routes only; block /admin here)
+    location /api/v1/admin/ {
+        return 404;
+    }
+
+    location /api/v1/ {
+        proxy_pass http://casefiles_api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header CF-IPCountry $http_cf_ipcountry;
+        proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
+        proxy_read_timeout 30s;
+    }
+
+    # SPA client-side routing fallback
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+
+# -----------------------------------------------------------------------------
+# 3. Public & Admin API Hostname: https://api.CHANGE_ME_DOMAIN
+# -----------------------------------------------------------------------------
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name api.CHANGE_ME_DOMAIN;
+
+    if ($is_cloudflare_ip = 0) {
+        return 444;
+    }
+
+    ssl_certificate        /etc/ssl/cloudflare/origin.pem;
+    ssl_certificate_key    /etc/ssl/cloudflare/origin.key;
+    ssl_client_certificate /etc/ssl/cloudflare/authenticated_origin_pull_ca.pem;
+    ssl_verify_client      on;
+    ssl_protocols          TLSv1.2 TLSv1.3;
+
+    server_tokens off;
+    # Enforce 25 MB evidence upload ceiling (SECURITY_ARCHITECTURE.md T3) + multipart overhead
+    client_max_body_size 26m;
+
+    add_header Strict-Transport-Security "max-age=86400; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+
+    # Health check endpoint: accessible through Cloudflare from ANY region (ADR-021)
+    location = /health {
+        proxy_pass http://casefiles_api/health;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 5s;
+    }
+
+    # Admin API routes: bypass EU geoblock; authenticated by Go JWT + optional Basic/IP gate
+    location /api/v1/admin/ {
+        proxy_pass http://casefiles_api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header CF-IPCountry $http_cf_ipcountry;
+        proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
+        proxy_read_timeout 60s;
+    }
+
+    # Public reader API routes: enforce CF-IPCountry + Go Geoblock middleware defense-in-depth
+    location /api/v1/ {
+        if ($is_eu_eea_uk_blocked = 1) {
+            return 451;
+        }
+        proxy_pass http://casefiles_api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header CF-IPCountry $http_cf_ipcountry;
+        proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
+        proxy_read_timeout 30s;
+    }
+
+    location / {
+        return 404;
+    }
+}
+
+# -----------------------------------------------------------------------------
+# 4. Private Admin Authoring Console: https://admin.CHANGE_ME_DOMAIN (admin-web)
+# -----------------------------------------------------------------------------
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name admin.CHANGE_ME_DOMAIN;
+
+    if ($is_cloudflare_ip = 0) {
+        return 444;
+    }
+
+    ssl_certificate        /etc/ssl/cloudflare/origin.pem;
+    ssl_certificate_key    /etc/ssl/cloudflare/origin.key;
+    ssl_client_certificate /etc/ssl/cloudflare/authenticated_origin_pull_ca.pem;
+    ssl_verify_client      on;
+    ssl_protocols          TLSv1.2 TLSv1.3;
+
+    server_tokens off;
+    client_max_body_size 26m;
+    root /opt/casefiles/web/admin-web;
+    index index.html;
+
+    # Perimeter Layer 1: HTTP Basic Auth (on top of Go Admin JWT Bearer auth)
+    auth_basic "Restricted — Case Files Admin";
+    auth_basic_user_file /etc/nginx/.htpasswd-admin;
+
+    # Optional Perimeter Layer 2: Uncomment if founder has a static IP/VPN
+    # (Evaluates rewritten client IP from CF-Connecting-IP via 00-cloudflare-trust.conf)
+    # allow CHANGE_ME_FOUNDER_IP/32;
+    # deny all;
+
+    # Strict Admin Security Headers (SECURITY_ARCHITECTURE.md T2)
+    add_header Strict-Transport-Security "max-age=86400; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Robots-Tag "noindex, nofollow, noarchive" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://api.CHANGE_ME_DOMAIN; frame-ancestors 'none'; base-uri 'self'; form-action 'self';" always;
+
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
