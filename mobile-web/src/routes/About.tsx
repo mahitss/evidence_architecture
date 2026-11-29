@@ -28,16 +28,28 @@ export function About() {
       </section>
 
       <Callout variant="gaps" title="Legal & Editorial Disclaimer">
-        <p className="m-0 mb-2">
-          All dossiers are published strictly for informational and public-record archival purposes
-          in accordance with our compliance policy (
-          <code className="text-xs">docs/19-compliance/COMPLIANCE.md</code>). Nothing in this
-          archive constitutes legal advice, and any individual accused or referenced in official
-          filings is presumed innocent unless proven guilty in a court of law.
+        <p className="m-0 mb-3">
+          This app presents factual information from public sources including U.S. government press
+          releases, court filings, and (where explicitly licensed) third-party materials. Each piece
+          of evidence is labeled with its verification tier and license status — see the
+          &ldquo;SOURCE &amp; LICENSING&rdquo; panel on any evidence item.
+        </p>
+        <p className="m-0 mb-3">
+          This app is a research and educational tool. It does not accuse any person of a crime.
+          Where a criminal conviction has been obtained, the fact of that conviction is a matter of
+          public record. Where charges have been filed but no conviction obtained, this app does not
+          name any individual as guilty — no such content is present in any published case.
+        </p>
+        <p className="m-0 mb-3">
+          If you believe any content is inaccurate or should be corrected or removed, please use the
+          correction form. Corrections are reviewed by our team within [X business days] and we will
+          publish a public correction where warranted.
         </p>
         <p className="m-0">
-          If you discover a factual inaccuracy, sealed record, licensing discrepancy, or privacy
-          concern, please notify our editorial review team immediately.
+          No images of crime scenes, autopsies, or living victims are used. Evidence items are
+          limited to documents, government records, and (where licensed) permitted media. If you are
+          a rights holder and believe your material has been used incorrectly, contact us via the
+          correction form.
         </p>
       </Callout>
 

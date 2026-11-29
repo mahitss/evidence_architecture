@@ -27,15 +27,21 @@ The application is operated by a solo founder (based in India, publishing U.S. f
 
 ## 3. Specific Items for Counsel Review (5 Items Only)
 
-### Item 1 — In-App Legal Disclaimer Template (Verbatim Current Copy)
+### Item 1 — In-App Legal Disclaimer Template (Verbatim Visible Copy)
 
-Currently rendered on the reader PWA's About & Methodology page (`mobile-web/src/routes/About.tsx`, lines 30–42):
+Rendered inline on the reader PWA's public About page (`mobile-web/src/routes/About.tsx`, route `/about`):
 
-> *"All dossiers are published strictly for informational and public-record archival purposes in accordance with our compliance policy (`docs/19-compliance/COMPLIANCE.md`). Nothing in this archive constitutes legal advice, and any individual accused or referenced in official filings is presumed innocent unless proven guilty in a court of law. If you discover a factual inaccuracy, sealed record, licensing discrepancy, or privacy concern, please notify our editorial review team immediately."*
+> *"This app presents factual information from public sources including U.S. government press releases, court filings, and (where explicitly licensed) third-party materials. Each piece of evidence is labeled with its verification tier and license status — see the 'SOURCE & LICENSING' panel on any evidence item."*
+>
+> *"This app is a research and educational tool. It does not accuse any person of a crime. Where a criminal conviction has been obtained, the fact of that conviction is a matter of public record. Where charges have been filed but no conviction obtained, this app does not name any individual as guilty — no such content is present in any published case."*
+>
+> *"If you believe any content is inaccurate or should be corrected or removed, please use the correction form. Corrections are reviewed by our team within [X business days] and we will publish a public correction where warranted."*
+>
+> *"No images of crime scenes, autopsies, or living victims are used. Evidence items are limited to documents, government records, and (where licensed) permitted media. If you are a rights holder and believe your material has been used incorrectly, contact us via the correction form."*
 
 **Specific Questions for Counsel on Item 1:**
-- Please redline this copy to strengthen Fair Report Privilege, non-advice, and non-affiliation (with DOJ/SEC/courts) language.
-- **Note for Counsel:** The current text references an internal repository path (`docs/19-compliance/COMPLIANCE.md`, which is presently a stub). Please advise on clean public-facing replacement phrasing (plus whether we should add a short sentence stating the archive is not offered in the EU/EEA/UK per `ADR-008`).
+- Please review and redline this inline disclaimer on `/about` (`mobile-web/src/routes/About.tsx`) to strengthen Fair Report Privilege, non-advice, and non-affiliation (with DOJ/SEC/courts) language.
+- Please advise on the appropriate value for `[X business days]` (e.g., 5 business days) and whether we should add a short sentence noting the archive is not offered in the EU/EEA/UK per `ADR-008`.
 
 ### Item 2 — Public Correction & Takedown Process
 
@@ -107,7 +113,7 @@ To keep this engagement tightly focused within **2–4 hours**, the following it
 
 Please provide a concise written memo (email or PDF) containing these **four deliverables**:
 
-1. **Approved / Redlined Disclaimer Template:** Final public-facing disclaimer text ready to replace the current paragraph in `mobile-web/src/routes/About.tsx` (removing the internal `docs/19-compliance/COMPLIANCE.md` file path reference).
+1. **Approved / Redlined Disclaimer Template:** Final public-facing disclaimer text (including recommended `[X business days]` review SLA) ready to update the inline Legal & Editorial Disclaimer rendered on `/about` (`mobile-web/src/routes/About.tsx`).
 2. **Correction & Takedown Workflow Sign-Off:** Confirmation (or specific redlines) on the `/correction` form copy, whether to publish a dedicated `corrections@<domain>` / DMCA email address, and a recommended review SLA.
 3. **Case 001 (*Tyler Loudon*) Publication Sign-Off:** Written approval to publish Case 001 and its 6 public-domain federal PDFs—or specific factual, attribution, or redaction changes required (especially regarding the unnamed former spouse).
 4. **Policy & Guardrail Risk Check:** Short confirmation (or bulleted list of any critical legal gaps) on `EVIDENCE_INTEGRITY_SPEC.md`, the Q5 third-party docket exhibit constraint, and our `ADR-008` EU/EEA/UK `HTTP 451` geoblock posture.

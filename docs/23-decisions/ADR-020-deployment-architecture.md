@@ -12,7 +12,7 @@
 The Case Files application is feature-complete for v1.0 across six runtime components:
 1. **`backend-go`** — Go (`1.27.4`) HTTP API serving anonymous reader routes (`/api/v1/cases*`, `/api/v1/evidence*`, `/api/v1/search`, `/api/v1/corrections`), authenticated admin routes (`/api/v1/admin/*`), and `/health`.
 2. **`processor-rust`** — Rust (`1.100.0`) asynchronous worker (`target/release/processor`) consuming Redis Streams (`evidence:jobs`), extracting text from PDFs (`lopdf` + `pdftoppm` + `tesseract-ocr`), and syncing published records to Meilisearch.
-3. **PostgreSQL 15** — System of record with append-only `audit_log` triggers, Q5 `CHECK` constraints, and legal-review publishing gates.
+3. **PostgreSQL 16** — System of record with append-only `audit_log` triggers, Q5 `CHECK` constraints, and legal-review publishing gates.
 4. **Redis 7** — Streams job queue (`evidence:jobs`, `evidence:dlq`), sliding-window rate limits, idempotency cache, and admin JWT `jti` revocation denylist.
 5. **Meilisearch 1.12.8** — Full-text search index (`evidence_docs`) containing strictly `PUBLISHED` cases.
 6. **Two static React + Vite + Tailwind SPAs** — `mobile-web` (public reader PWA) and `admin-web` (internal desktop-only case authoring console).
@@ -36,7 +36,7 @@ Select a v1.0 production deployment architecture that stays comfortably within t
 ## Alternatives
 
 ### Alternative 1: Single VPS (Ubuntu 24.04 LTS + systemd + Nginx Reverse Proxy Behind Cloudflare) — **SELECTED**
-Run PostgreSQL 15, Redis 7, Meilisearch 1.12.8, `backend-go`, `processor-rust`, and Nginx (serving static `mobile-web/dist` and `admin-web/dist` plus reverse-proxying `/api/` and `/health`) on a single mid-tier Linux VPS (e.g., Hetzner Cloud US `CPX21` — 3 vCPU, 4 GB RAM, 80 GB NVMe, ~$9–$10/mo, or DigitalOcean Droplet 2–4 vCPU / 4 GB RAM, ~$24/mo). Cloud firewall + UFW restrict ports `80/443` strictly to Cloudflare IP ranges (`ADR-021`). Off-site daily encrypted `pg_dump` + evidence archive backups go to Cloudflare R2 (free tier up to 10 GB) or Backblaze B2 (~$0.006/GB/mo).
+Run PostgreSQL 16, Redis 7, Meilisearch 1.12.8, `backend-go`, `processor-rust`, and Nginx (serving static `mobile-web/dist` and `admin-web/dist` plus reverse-proxying `/api/` and `/health`) on a single mid-tier Linux VPS (e.g., Hetzner Cloud US `CPX21` — 3 vCPU, 4 GB RAM, 80 GB NVMe, ~$9–$10/mo, or DigitalOcean Droplet 2–4 vCPU / 4 GB RAM, ~$24/mo). Cloud firewall + UFW restrict ports `80/443` strictly to Cloudflare IP ranges (`ADR-021`). Off-site daily encrypted `pg_dump` + evidence archive backups go to Cloudflare R2 (free tier up to 10 GB) or Backblaze B2 (~$0.006/GB/mo).
 
 - **Pros:**
   - **Zero application code changes for v1.0:** `backend-go` and `processor-rust` already enforce `127.0.0.1` for Postgres, Redis, and Meilisearch and share a local filesystem root (`/var/lib/casefiles/evidence`). Single VPS matches the exact local-dev process model (`ADR-003`).
@@ -111,7 +111,7 @@ Rewrite Go API into serverless handlers, offload OCR to cloud batch jobs, replac
 
 1. **Adopt Alternative 1 (Single VPS — Ubuntu 24.04 LTS, 3–4 vCPU, 4 GB RAM, 80 GB NVMe) on Hetzner Cloud US (Ashburn/Hillsboro), with DigitalOcean as the pre-approved fallback.**
 2. **Process Management:** Run all five backend/data services directly via hardened `systemd` units (matching `ADR-003` zero-Docker philosophy):
-   - `postgresql.service` (PostgreSQL 15, bound strictly to `127.0.0.1:5432`, `scram-sha-256` auth per `ADR-005`)
+   - `postgresql.service` (PostgreSQL 16, bound strictly to `127.0.0.1:5432`, `scram-sha-256` auth per `ADR-005`)
    - `redis-server.service` (Redis 7, bound strictly to `127.0.0.1:6379`, password-authenticated `requirepass`)
    - `meilisearch.service` (Meilisearch 1.12.8, bound strictly to `127.0.0.1:7700`, `--env production` + master key)
    - `api.service` (`backend-go` binary at `/opt/casefiles/bin/api`, bound to `127.0.0.1:8080`)
@@ -134,6 +134,7 @@ A single well-hardened VPS is the highest-leverage architecture for a solo found
 - **Cost discipline:** Keeps 6-month infrastructure spend under `$100` (or `~$165` on DigitalOcean), protecting the `$2,000` total budget ceiling so the bulk remains available for mandatory external legal counsel (`$1,000–$1,500`) and PACER/FOIA filings (`$200`).
 - **Operational simplicity:** A single `ssh` target, five `systemctl` services, one Nginx vhost file, and one backup script mean a solo founder can diagnose or roll back an incident in under 5 minutes.
 - **Performance headroom:** Because Cloudflare caches static PWA assets and Nginx serves immutable Vite bundles with `Cache-Control: public, max-age=31536000, immutable`, a 3-vCPU / 4 GB VPS can sustain thousands of concurrent readers while keeping 2 vCPUs free for infrequent admin PDF uploads and OCR runs.
+- **PostgreSQL 16 lifecycle & Ubuntu 24.04 alignment:** PG 15 reaches EOL in Nov 2027; PG 16 ships by default on Ubuntu 24.04 LTS (no third-party apt repository required), and our SQL migrations use no PG 15-specific features.
 
 ---
 
@@ -161,6 +162,7 @@ A single well-hardened VPS is the highest-leverage architecture for a solo found
 - `docs/24-setup/DEPLOYMENT_RUNBOOK.md` and `docs/24-setup/templates/*` target Ubuntu 24.04 LTS + `systemd` + Nginx + Cloudflare.
 - Zero changes are required to `backend-go/`, `processor-rust/`, `mobile-web/`, or `admin-web/` for initial deployment.
 - Production PostgreSQL MUST follow `ADR-005` (`scram-sha-256`, never `trust`) and apply ONLY migration `000001_init.up.sql` (never `000002_seed_dev.up.sql`).
+- Migrations are tested on PostgreSQL 15 locally and PostgreSQL 16 in production; CI must run on PostgreSQL 16 to catch version drift (tracked for future CI update).
 
 ---
 

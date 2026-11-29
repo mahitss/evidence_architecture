@@ -116,7 +116,7 @@ ufw status numbered
 
 ### 2.3 Install Exact Project Runtimes & Data Services
 
-All versions match the verified CI & toolchain baseline (`go 1.27.4`, `rust 1.100.0`, `node 22`, `postgres 15`, `redis 7`, `meilisearch 1.12.8`, `tesseract-ocr`, `poppler-utils`):
+All versions match the verified CI & toolchain baseline (`go 1.27.4`, `rust 1.100.0`, `node 22`, `postgres 16` on Ubuntu 24.04 LTS per `ADR-020`, `redis 7`, `meilisearch 1.12.8`, `tesseract-ocr`, `poppler-utils`):
 
 ```bash
 # --- 1. Go 1.27.4 ---
@@ -137,14 +137,14 @@ curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
 apt-get install -y nodejs
 node --version && npm --version
 
-# --- 4. PostgreSQL 15 (from PGDG official repo on Ubuntu 24.04) ---
-install -d /usr/share/postgresql-common/pgdg
-curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-  -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
-echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
-  https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
-  > /etc/apt/sources.list.d/pgdg.list
-apt-get update && apt-get install -y postgresql-15 postgresql-client-15
+# --- 4. PostgreSQL 16 (default Ubuntu 24.04 LTS package) ---
+apt-get update && apt-get install -y postgresql postgresql-client
+PG_VER="$(/usr/lib/postgresql/16/bin/postgres --version)"
+echo "$PG_VER"
+if [[ "$PG_VER" != *" 16."* ]]; then
+  echo "ERROR: Expected PostgreSQL 16.x after install, got: $PG_VER" >&2
+  exit 1
+fi
 psql --version
 
 # --- 5. Redis 7 ---
@@ -197,7 +197,7 @@ redis-cli -a "$REDIS_PASS" ping   # Expected: PONG
 
 ### 2.5 Systemd Unit Files (All 5 Core Services)
 
-1. **`postgresql@15-main.service`** — Managed by the `postgresql-15` package; verify `listen_addresses = '127.0.0.1'` in `/etc/postgresql/15/main/postgresql.conf` and enabled via `systemctl enable --now postgresql`.
+1. **`postgresql@16-main.service`** — Managed by the `postgresql` package (`/usr/lib/postgresql/16/bin/postgres`); verify `listen_addresses = '127.0.0.1'` in `/etc/postgresql/16/main/postgresql.conf` and enabled via `systemctl enable --now postgresql`.
 2. **`redis-server.service`** — Managed by the `redis-server` package; enabled via `systemctl enable --now redis-server`.
 3. **`/etc/systemd/system/meilisearch.service`** — Create with a strong generated master key (minimum 16 bytes; use 32-byte hex):
 ```ini
@@ -274,20 +274,20 @@ systemctl reload nginx
 
 ---
 
-## 3. Database (PostgreSQL 15 — `scram-sha-256`, Never `trust`)
+## 3. Database (PostgreSQL 16 — `scram-sha-256`, Never `trust`)
 
 Per **`ADR-005`**, production PostgreSQL MUST enforce **`scram-sha-256`** authentication and NEVER use `trust`.
 
 ### 3.1 Enforce `scram-sha-256` and Loopback Binding
 
-Edit `/etc/postgresql/15/main/postgresql.conf`:
+Edit `/etc/postgresql/16/main/postgresql.conf`:
 ```conf
 listen_addresses = '127.0.0.1'
 port = 5432
 password_encryption = scram-sha-256
 ```
 
-Edit `/etc/postgresql/15/main/pg_hba.conf` (ensure NO `trust` lines exist anywhere):
+Edit `/etc/postgresql/16/main/pg_hba.conf` (ensure NO `trust` lines exist anywhere):
 ```conf
 # TYPE  DATABASE        USER            ADDRESS                 METHOD
 local   all             postgres                                peer
@@ -323,15 +323,25 @@ SQL
 
 ### 3.3 Apply Production Schema Migration ONLY (Skip Dev Seed!)
 
-> **CRITICAL WARNING:** `backend-go/migrations/` contains TWO migrations:
-> - `000001_init.up.sql` — Production schema, triggers, Q5 `CHECK` constraint, append-only `audit_log`.
-> - `000002_seed_dev.up.sql` — **DEV ONLY** (`test-case-001` placeholder + disabled dev admin). **NEVER apply migration `000002` in production!**
+Production migrations MUST run schema-only. Do NOT apply seed migrations.
 
-Run **ONLY version `1`** using `goto 1` as `casefiles_owner`:
+Run:
 ```bash
-export MIGRATE_DB_URL="postgres://casefiles_owner:${DB_OWNER_PASS}@127.0.0.1:5432/casefiles_prod?sslmode=disable"
-migrate -path /opt/casefiles/src/backend-go/migrations -database "$MIGRATE_DB_URL" goto 1
+export DATABASE_URL="postgres://casefiles_owner:${DB_OWNER_PASS}@127.0.0.1:5432/casefiles_prod?sslmode=disable"
+cd /opt/casefiles/src
+bash scripts/migrate.sh up 1
 ```
+
+The trailing `1` applies migration `000001` (schema) only. Migration `000002` (`seed_dev`) MUST NOT run in production — it inserts `test-case-001` and a placeholder admin user that cannot authenticate. (`scripts/migrate.sh` also enforces a built-in guard that blocks `seed_dev` whenever `DATABASE_URL` contains `prod`.)
+
+Verify after migration:
+```bash
+psql -h 127.0.0.1 -U postgres -d truecrime_prod -tAc "SELECT COUNT(*) FROM cases"
+# (Or substitute your production DB name, e.g. casefiles_prod)
+# Expected: 0
+```
+
+If count is `> 0`, seed migration ran accidentally. Roll back and investigate.
 
 Grant least-privilege runtime permissions to `casefiles_app` (enforcing Threat T7 — NO `UPDATE`/`DELETE`/`TRUNCATE` on `audit_log`):
 ```bash

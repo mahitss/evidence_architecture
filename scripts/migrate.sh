@@ -9,10 +9,13 @@
 #   force <V>  Force migration version V (for dirty-state recovery)
 #   reset      Roll back all migrations and re-apply all (dev only, asks "yes")
 #
-# LOCAL DEV SAFETY GUARDS (mirrors Makefile / ADR-005):
+# SAFETY GUARDS (mirrors Makefile / ADR-005 / DEPLOYMENT_RUNBOOK.md):
 #   - Refuses to execute if PGHOST, PG_HOST, or the host inside DATABASE_URL
 #     is not 127.0.0.1.
-#   - Refuses `reset` unless the user interactively types "yes".
+#   - Refuses to apply migration 000002 (seed_dev) if DATABASE_URL contains
+#     "prod" (use `bash scripts/migrate.sh up 1` on a fresh prod DB to apply
+#     schema migration 000001 only).
+#   - Refuses `reset` on any prod DB and requires interactive "yes" in dev.
 # =============================================================================
 
 set -euo pipefail
@@ -113,9 +116,18 @@ main() {
     up)
       if [[ $# -ge 1 ]]; then
         local steps="$1"
+        # Production guard: only allow schema migration 000001 on prod DBs;
+        # block any step that would reach 000002_seed_dev.
+        local cur_ver="0"
+        cur_ver="$("${MIGRATE_BIN}" -path "${MIGRATIONS_DIR}" -database "${DATABASE_URL}" version 2>/dev/null || echo "0")"
+        if [[ "${steps}" != "1" || "${cur_ver}" =~ ^[1-9] ]]; then
+          if [[ "$DATABASE_URL" == *prod* ]]; then echo "ERROR: seed_dev migration blocked on prod DB"; exit 1; fi
+        fi
         echo "==> Applying ${steps} migration(s) up..."
         "${MIGRATE_BIN}" -path "${MIGRATIONS_DIR}" -database "${DATABASE_URL}" up "${steps}"
       else
+        # Unbounded `up` applies 000002_seed_dev — strictly blocked on prod DBs.
+        if [[ "$DATABASE_URL" == *prod* ]]; then echo "ERROR: seed_dev migration blocked on prod DB"; exit 1; fi
         echo "==> Applying all pending migrations up..."
         "${MIGRATE_BIN}" -path "${MIGRATIONS_DIR}" -database "${DATABASE_URL}" up
       fi
@@ -142,6 +154,8 @@ main() {
       echo "OK: forced version to ${ver}."
       ;;
     reset)
+      # `reset` re-applies all migrations including 000002_seed_dev — blocked on prod DBs.
+      if [[ "$DATABASE_URL" == *prod* ]]; then echo "ERROR: seed_dev migration blocked on prod DB"; exit 1; fi
       echo "==> Resetting all migrations on local dev database (PG_HOST=127.0.0.1)..."
       local ans=""
       read -r -p "This will roll back ALL migrations and re-apply them on 127.0.0.1. Type 'yes' to continue: " ans
