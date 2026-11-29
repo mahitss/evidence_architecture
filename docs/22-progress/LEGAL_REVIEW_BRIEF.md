@@ -1,5 +1,7 @@
 # External Legal Counsel Review Brief (Media / First Amendment Law)
 
+> **Printable version:** `LEGAL_REVIEW_BRIEF.pdf` (attach this to email, not the `.md`)
+
 - **Document Path:** `docs/22-progress/LEGAL_REVIEW_BRIEF.md`
 - **Prepared By:** Product Owner (Solo Founder)
 - **Target Counsel:** U.S. Media / First Amendment / Defamation & Copyright Attorney
